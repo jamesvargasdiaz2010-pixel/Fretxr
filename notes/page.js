@@ -19,7 +19,7 @@ async function run(file, here) {
 /* ---------- drawing ---------- */
 const PX = 96, X = t => 46 + t * PX;
 function draw(fresh) {
-  notes = makeTab(pickNotes(raw, opts())); const T = pcm.length / RATE, W = Math.ceil(X(T) + 40), sc = $('#sc'), keep = sc.scrollLeft; let h = '', H;
+  const tight = $('#hand').value === 'tight', sp = $('#spot').value, got = pickNotes(raw, opts()), W = { ...(tight ? TIGHT : TW), ...(sp === 'auto' ? {} : { comf: +sp, low: 1.2 }) }; notes = makeTab(tight ? dropStrays(got) : got, { W }); const T = pcm.length / RATE, W = Math.ceil(X(T) + 40), sc = $('#sc'), keep = sc.scrollLeft; let h = '', H;
   if (view === 'tab') { H = 196; const y = s => 32 + (5 - s) * 27; for (let s = 0; s < 6; s++) h += `<path class="st" d="M36 ${y(s)}H${W}"/><text x="12" y="${y(s) + 5}">${'EADGBe'[s]}</text>`; for (const n of notes) { const w = String(n.f).length * 9 + 8; h += `<rect class="bgd" x="${X(n.t) - w / 2}" y="${y(n.s) - 11}" width="${w}" height="22"/><text x="${X(n.t)}" y="${y(n.s) + 5}" text-anchor="middle">${n.f}</text>`; } }
   else { const lo = Math.min(48, ...notes.map(n => n.m)) - 2, hi = Math.max(64, ...notes.map(n => n.m)) + 2, r = Math.max(9, Math.min(15, 260 / (hi - lo))); H = (hi - lo + 1) * r + 34; const y = m => 10 + (hi - m) * r; for (let m = lo; m <= hi; m++) if (m % 12 === 0) h += `<path class="st" d="M36 ${y(m) + r}H${W}"/><text class="sm" x="8" y="${y(m) + r - 1}">${noteName(m)}</text>`; for (const n of notes) h += `<rect class="n" x="${X(n.t)}" y="${y(n.m)}" width="${Math.max(5, n.d * PX - 2)}" height="${r - 1.5}" rx="3"/>`; }
   for (let t = 0; t <= T; t += 2) h += `<text class="sm" x="${X(t)}" y="${H - 6}" text-anchor="middle">${t}s</text>`; sc.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="${notes.length} notes found">${h}<path class="cur" id="cur" d="M0 6V${H - 24}" transform="translate(-9 0)"/></svg>`; sc.scrollLeft = fresh ? 0 : keep;
@@ -60,6 +60,8 @@ $('#rec').onclick = record; $('#end').onclick = () => finish(true); $('#toss').o
 
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) run(f); }; $('#riff').onclick = () => run(null); $('#pn').onclick = () => play('n'); $('#po').onclick = () => play('o');
 for (const [b, v] of [['#vt', 'tab'], ['#vp', 'piano']]) $(b).onclick = () => { stop(); view = v; $('#vt').setAttribute('aria-pressed', v === 'tab'); $('#vp').setAttribute('aria-pressed', v === 'piano'); draw(); };
+try { const h = JSON.parse(localStorage.getItem('notes-hand')); if (h) { $('#hand').value = h[0]; $('#spot').value = h[1]; } } catch (e) {}
+$('#hand').onchange = $('#spot').onchange = () => { stop(); try { localStorage.setItem('notes-hand', JSON.stringify([$('#hand').value, $('#spot').value])); } catch (e) {} draw(); report(); };
 $('#sens').oninput = () => { stop(); draw(); report(); };
 document.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { document.querySelectorAll('[data-r]').forEach(x => x.setAttribute('aria-pressed', x === b)); rep.rating = b.dataset.r; report(); });
 $('#cp').onclick = async e => { try { await navigator.clipboard.writeText(Object.keys(LBL).filter(k => rep[k] != null).map(k => LBL[k] + ': ' + rep[k]).join('\n')); e.target.textContent = 'Copied'; } catch (x) { e.target.textContent = 'Couldn’t copy. Take a screenshot'; } setTimeout(() => e.target.textContent = 'Copy results', 1800); };

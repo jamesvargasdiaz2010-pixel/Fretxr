@@ -66,6 +66,10 @@ function pickNotes(raw, { sure = .42 } = {}) {
 const STD = [40, 45, 50, 55, 59, 64];
 /* Costs, tuned against how six real guitarists fingered the same notes. */
 const TW = {"move":0.75,"jump":2.84,"low":0.01,"high":0.16,"open":0.13,"openHi":0.28,"str":0.63,"span":1.28,"skip":1.64,"rest":0.23,"same":1.01,"comf":3};
+/* Close together: moving the hand or stretching past four frets costs far more than anything else. */
+const TIGHT = { ...TW, move: 3, jump: 8, rest: .8, span: 4, str: .15, skip: .6, open: 0, openHi: .1, high: .1, same: .6 };
+/* Drops shaky notes that would drag the hand far away and straight back: those are nearly always overtones. */
+function dropStrays(notes) { return notes.filter((n, i) => { if (!(n.p < .62)) return true; const near = notes.filter((q, j) => j !== i && Math.abs(q.t - n.t) < .8 && !(q.p < .62)); return near.length < 3 || n.m <= Math.max(...near.map(q => q.m)) + 7; }); }
 /* Every way to finger these notes at once, each with every place the hand could be. */
 function shapes(ms, tune, capo, W = TW) {
   const all = [], go = (i, used, fr) => {
