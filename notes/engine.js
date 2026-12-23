@@ -38,28 +38,50 @@ async function listen(pcm, tick, live = () => true) {
   }
   return { frames, onsets };
 }
-/* Turns the raw guess into clean notes. on: how sure it must be that a note starts. */
-function pickNotes({ frames, onsets }, { on = .65, hold = .3, min = 7, lo = 40, hi = 88, guess = false } = {}) {
-  let v = Vendor.noteFramesToTime(Vendor.outputToNotesPoly(frames, onsets, on, hold, min, guess, null, null, false)).map(n => ({ t: n.startTimeSeconds, d: n.durationSeconds, m: n.pitchMidi, a: n.amplitude })).filter(n => n.m >= lo && n.m <= hi).sort((a, b) => a.t - b.t || a.m - b.m);
-  /* a note an octave, a twelfth or two octaves above a louder one that starts with it is usually an overtone */
-  v = v.filter(n => !v.some(q => q !== n && [12, 19, 24, 28].includes(n.m - q.m) && Math.abs(n.t - q.t) < .05 && n.a < q.a * .72));
-  /* a string that is still ringing can look freshly picked when another one is hit: join it unless it got clearly louder */
-  const out = []; for (const n of v) { const p = out.findLast(q => q.m === n.m); if (p && n.t - (p.t + p.d) < .06 && n.a < p.a * .72) p.d = n.t + n.d - p.t; else out.push({ ...n }); } return out;
+/* Every spot that might be the start of a note, with what is going on around it: nearby times, octaves, overtones, other strings. */
+const REL = [12, -12, 19, -19, 24, -24, 7, -7, 28, 5, -5, 1, -1];
+function candidates({ frames: F, onsets: O }) {
+  const T = F.length, K0 = 19, K1 = 67, out = [], at = (A, t, k) => t < 0 || t >= T || k < 0 || k > 87 ? 0 : A[t][k], avg = (t0, t1, k) => { let s = 0; for (let t = t0; t <= t1; t++) s += at(F, t, k); return s / (t1 - t0 + 1); }, top = (t, k) => Math.max(at(O, t - 2, k), at(O, t - 1, k), at(O, t, k), at(O, t + 1, k), at(O, t + 2, k));
+  const sum = [], mx = []; for (let t = 0; t < T; t++) { let s = 0, m = 0; for (let k = 10; k < 80; k++) { s += O[t][k]; if (O[t][k] > m) m = O[t][k]; } sum.push(s); mx.push(m); }
+  const last = new Int32Array(88).fill(-999), lastV = new Float32Array(88);
+  for (let t = 0; t < T; t++) for (let k = K0; k <= K1; k++) {
+    const o = O[t][k], rise = avg(t + 1, t + 4, k) - avg(t - 5, t - 2, k), pk = o >= .1 && o >= at(O, t - 1, k) && o > at(O, t + 1, k) && o >= at(O, t - 2, k) && o >= at(O, t + 2, k); if (!pk) continue;
+    const f = [o, at(O, t - 1, k), at(O, t + 1, k), at(O, t - 3, k), at(O, t + 3, k), k, avg(t, t + 2, k), avg(t + 3, t + 8, k), avg(t + 9, t + 20, k), avg(t - 3, t - 1, k), avg(t - 10, t - 4, k), rise, sum[t], mx[t], Math.max(mx[t - 2] || 0, mx[t - 1] || 0, mx[t + 1] || 0, mx[t + 2] || 0), t - last[k] > 200 ? 200 : t - last[k], lastV[k]];
+    for (const r of REL) f.push(top(t, k + r), avg(t + 1, t + 6, k + r));
+    let n = 0, lo = 99, act = 0; for (let j = 10; j < 80; j++) { if (top(t, j) > .35) { n++; if (j < lo) lo = j; } if (F[t][j] > .35) act++; } f.push(n, k - lo, act); let d = 0; while (d < 90 && at(F, t + 1 + d, k) > .28) d++; f.push(d);
+    out.push({ i: t, k, f }); if (o > .3) { last[k] = t; lastV[k] = o; }
+  }
+  return out;
+}
+
+function judge(f) { let s = 0; for (const [F, H, L, R, V] of TREES) { let i = 0; do i = f[F[i]] <= H[i] ? L[i] : R[i]; while (i > 0); s += V[-i - 1]; } return 1 / (1 + Math.exp(-s)); }
+/* sure: how confident the checker must be before a note is kept (0 to 1). */
+function pickNotes(raw, { sure = .42 } = {}) {
+  const all = raw.scored ||= candidates(raw).map(c => ({ i: c.i, k: c.k, p: judge(c.f) })).filter(c => c.p > .08), kept = all.filter(c => c.p >= sure), F = raw.frames, next = {};
+  for (let j = kept.length - 1; j >= 0; j--) { const c = kept[j], end = Math.min(F.length, next[c.k] ?? 1e9); let e = c.i + 4, low = 0, s = 0, n = 0; for (; e < end && low < 4; e++) { low = F[e][c.k] < .28 ? low + 1 : 0; } e = Math.min(end, e - low); for (let t = c.i; t < Math.min(e, c.i + 12); t++) { s += F[t]?.[c.k] || 0; n++; } c.len = Math.max(3, e - c.i); c.a = n ? s / n : .3; next[c.k] = c.i; }
+  return Vendor.noteFramesToTime(kept.map(c => ({ startFrame: c.i, durationFrames: c.len, pitchMidi: c.k + 21, amplitude: c.a }))).map((n, j) => ({ t: n.startTimeSeconds, d: n.durationSeconds, m: n.pitchMidi, a: n.amplitude, p: kept[j].p })).sort((a, b) => a.t - b.t || a.m - b.m);
 }
 
 /* ---------- 3. choose strings and frets ---------- */
 const STD = [40, 45, 50, 55, 59, 64];
-function shapes(ms, tune, capo) { /* every way to finger these notes at once */
-  const out = [], go = (i, used, fr) => { if (i === ms.length) { const f = fr.map(x => x[1]).filter(Boolean), lo = f.length ? Math.min(...f) : 0, hi = f.length ? Math.max(...f) : 0; if (hi - lo > (lo > 11 ? 5 : 4)) return; if (f.filter(x => x > lo).length > 3) return; const ss = fr.map(x => x[0]).sort((a, b) => a - b), skip = ss.slice(1).reduce((s, x, k) => s + x - ss[k] - 1, 0), av = f.length ? f.reduce((a, b) => a + b, 0) / f.length : 0;
-      out.push({ fr: fr.slice(), pos: f.length ? lo : null, str: ss.reduce((a, b) => a + b, 0) / ss.length, c: .3 * Math.max(0, av - 5) + (hi - lo) ** 2 / 4 + .5 * skip - .4 * fr.filter(x => !x[1]).length + (hi > 15 ? 2 : 0) }); return; }
-    for (let s = 0; s < tune.length; s++) { const f = ms[i] - tune[s] - capo; if (!(used >> s & 1) && f >= 0 && f <= 20 - capo) { fr.push([s, f]); go(i + 1, used | 1 << s, fr); fr.pop(); } } };
-  go(0, 0, []); return out.sort((a, b) => a.c - b.c).slice(0, 64);
+/* Costs, tuned against how six real guitarists fingered the same notes. */
+const TW = {"move":0.75,"jump":2.84,"low":0.01,"high":0.16,"open":0.13,"openHi":0.28,"str":0.63,"span":1.28,"skip":1.64,"rest":0.23,"same":1.01,"comf":3};
+/* Every way to finger these notes at once, each with every place the hand could be. */
+function shapes(ms, tune, capo, W = TW) {
+  const all = [], go = (i, used, fr) => {
+    if (i < ms.length) { for (let s = 0; s < tune.length; s++) { const f = ms[i] - tune[s] - capo; if (!(used >> s & 1) && f >= 0 && f <= 20 - capo) { fr.push([s, f]); go(i + 1, used | 1 << s, fr); fr.pop(); } } return; }
+    const f = fr.map(x => x[1]).filter(Boolean), lo = f.length ? Math.min(...f) : 0, hi = f.length ? Math.max(...f) : 0; if (hi - lo > (lo > 11 ? 5 : 4) || f.filter(x => x > lo).length > 3) return;
+    const ss = fr.map(x => x[0]).sort((a, b) => a - b), skip = ss.slice(1).reduce((t, x, k) => t + x - ss[k] - 1, 0), op = fr.length - f.length;
+    all.push({ fr: fr.slice(), lo, hi, str: ss.reduce((a, b) => a + b, 0) / ss.length, c: W.span * Math.max(0, hi - lo - 2) + W.skip * skip + W.open * op });
+  }; go(0, 0, []); all.sort((a, b) => a.c + a.lo * .1 - b.c - b.lo * .1); const out = [];
+  for (const s of all.slice(0, 24)) { if (!s.hi) { out.push({ ...s, p: 0 }); continue; } for (let p = Math.max(1, s.hi - 4); p <= s.lo; p++) out.push({ ...s, p, c: s.c + (s.hi - p > 3 ? W.span : 0) + W.low * Math.abs(p - W.comf) + W.high * Math.max(0, p - 10) + (p > 5 ? W.openHi * s.fr.filter(x => !x[1]).length : 0) }); } return out;
 }
-function makeTab(notes, { tune = STD, capo = 0 } = {}) {
-  const sl = []; for (const n of notes) { const L = sl[sl.length - 1]; if (L && n.t - L.t < .035 && !L.n.some(q => q.m === n.m)) L.n.push(n); else sl.push({ t: n.t, n: [n] }); }
-  const T = []; for (const s of sl) { s.n.sort((a, b) => b.a - a.a); s.n.length = Math.min(6, s.n.length); let c; while (s.n.length && !(c = shapes(s.n.map(x => x.m), tune, capo)).length) s.n.pop(); if (s.n.length) T.push({ ...s, c }); }
-  let prev = null; for (const s of T) { const gap = prev ? s.t - prev.t : 9; for (const b of s.c) { if (!prev) { b.v = b.c; b.p = -1; b.at = b.pos ?? 0; continue; } b.v = Infinity; prev.c.forEach((a, i) => { const at = b.pos ?? a.at, mv = Math.abs(at - a.at), re = gap < .25 && b.fr.some((x, k) => { const j = prev.n.findIndex(q => q.m === s.n[k].m); return j >= 0 && a.fr[j][0] !== x[0]; }), v = a.v + b.c + (mv > 4 ? mv + 3 : mv) * (gap > 1.2 ? .4 : 1) + .3 * Math.abs(b.str - a.str) + (re ? 1.5 : 0); if (v < b.v) { b.v = v; b.p = i; b.at = at; } }); } prev = s; }
-  if (T.length) { let i = T[T.length - 1].c.reduce((b, x, k, l) => x.v < l[b].v ? k : b, 0); for (let k = T.length - 1; k >= 0; k--) { const b = T[k].c[i]; T[k].n.forEach((n, j) => { n.s = b.fr[j][0]; n.f = b.fr[j][1]; }); i = b.p; } }
+function makeTab(notes, { tune = STD, capo = 0, W = TW } = {}) {
+  const sl = [], memo = {}; for (const n of notes) { const L = sl[sl.length - 1]; if (L && n.t - L.t < .035 && !L.n.some(q => q.m === n.m)) L.n.push(n); else sl.push({ t: n.t, n: [n] }); }
+  const T = []; for (const s of sl) { s.n.sort((a, b) => b.a - a.a); s.n.length = Math.min(6, s.n.length); let c; while (s.n.length && !(c = memo[s.n.map(x => x.m)] ||= shapes(s.n.map(x => x.m), tune, capo, W)).length) s.n.pop(); if (s.n.length) T.push({ ...s, c: c.map(x => ({ ...x })) }); }
+  let prev = null; for (const s of T) { const gap = prev ? s.t - prev.t : 9, ease = gap > 1 ? W.rest : 1, twin = prev ? s.n.map(x => prev.n.findIndex(q => q.m === x.m)) : [];
+    for (const b of s.c) { if (!prev) { b.v = b.c; b.q = -1; b.at = b.p; continue; } b.v = Infinity; for (let i = 0; i < prev.c.length; i++) { const a = prev.c[i], at = b.p || a.at, mv = a.at && at ? Math.abs(at - a.at) : 0; let v = a.v + b.c + ease * (W.move * mv + (mv > 3 ? W.jump : 0)) + W.str * Math.abs(b.str - a.str); if (gap < .6) for (let k = 0; k < twin.length; k++) if (twin[k] >= 0 && a.fr[twin[k]][0] !== b.fr[k][0]) v += W.same; if (v < b.v) { b.v = v; b.q = i; b.at = at; } } } prev = s; }
+  if (T.length) { let i = T[T.length - 1].c.reduce((b, x, k, l) => x.v < l[b].v ? k : b, 0); for (let k = T.length - 1; k >= 0; k--) { const b = T[k].c[i]; T[k].n.forEach((n, j) => { n.s = b.fr[j][0]; n.f = b.fr[j][1]; }); i = b.q; } }
   return notes.filter(n => n.s != null);
 }
 

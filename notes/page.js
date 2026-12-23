@@ -1,7 +1,7 @@
 /* The test page: runs the engine, times it, draws the result and reports back. */
 {
 const $ = q => document.querySelector(q), MAX = 60; let raw = null, notes = [], pcm = null, view = 'tab', rep = {}, isRiff = false, ac = null, playing = null, raf = 0, job = 0, coll = null, docId = null;
-const opts = () => { const s = $('#sens').value / 100; return { on: .9 - s * .5, hold: .42 - s * .24 }; };
+const opts = () => { const s = $('#sens').value / 100; return { sure: s < .5 ? .85 - s * .86 : .42 - (s - .5) * .6 }; };
 const busy = (t, p, k) => { $('#busy').hidden = false; $('#bt').textContent = t; $('#bp').textContent = p; $('#bar').style.width = k * 100 + '%'; };
 const secs = ms => ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s';
 
