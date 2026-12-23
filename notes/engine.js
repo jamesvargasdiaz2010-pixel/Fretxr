@@ -29,37 +29,74 @@ async function loadModel(backend) {
   const w = json.weightsManifest.flatMap(g => g.weights), data = bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byteLength);
   model = await loadGraphModel({ load: async () => ({ modelTopology: json.modelTopology, weightSpecs: w, weightData: data, format: json.format, generatedBy: json.generatedBy, convertedBy: json.convertedBy, userDefinedMetadata: json.userDefinedMetadata }) }); return tf.getBackend();
 }
-async function listen(pcm, tick, live = () => true) {
+async function listen(pcm, tick, live = () => true, enough = () => false) {
   const { tf } = Vendor, frames = [], onsets = [], total = Math.floor(pcm.length * FPS / RATE), src = new Float32Array(pcm.length + LAP / 2); src.set(pcm, LAP / 2); const n = Math.ceil(src.length / HOP);
   for (let i = 0; i < n; i++) {
     if (!live()) throw new Error('stopped'); const x = new Float32Array(WIN); x.set(src.subarray(i * HOP, i * HOP + WIN));
     const out = tf.tidy(() => model.execute(tf.tensor3d(x, [1, WIN, 1]), ['Identity_1', 'Identity_2']).map(r => tf.squeeze(tf.slice(r, [0, 15, 0], [1, r.shape[1] - 30, -1]), [0])));
-    const [f, o] = await Promise.all(out.map(t => t.array())); tf.dispose(out); for (let k = 0; k < f.length && frames.length < total; k++) { frames.push(f[k]); onsets.push(o[k]); } tick((i + 1) / n); await new Promise(r => setTimeout(r));
+    const [f, o] = await Promise.all(out.map(t => t.array())); tf.dispose(out); for (let k = 0; k < f.length && frames.length < total; k++) { frames.push(Float32Array.from(f[k])); onsets.push(Float32Array.from(o[k])); } tick((i + 1) / n); if (enough()) break; await new Promise(r => setTimeout(r));
   }
   return { frames, onsets };
 }
 /* Every spot that might be the start of a note, with what is going on around it: nearby times, octaves, overtones, other strings. */
 const REL = [12, -12, 19, -19, 24, -24, 7, -7, 28, 5, -5, 1, -1];
-function candidates({ frames: F, onsets: O }) {
-  const T = F.length, K0 = 19, K1 = 67, out = [], at = (A, t, k) => t < 0 || t >= T || k < 0 || k > 87 ? 0 : A[t][k], avg = (t0, t1, k) => { let s = 0; for (let t = t0; t <= t1; t++) s += at(F, t, k); return s / (t1 - t0 + 1); }, top = (t, k) => Math.max(at(O, t - 2, k), at(O, t - 1, k), at(O, t, k), at(O, t + 1, k), at(O, t + 2, k));
-  const sum = [], mx = []; for (let t = 0; t < T; t++) { let s = 0, m = 0; for (let k = 10; k < 80; k++) { s += O[t][k]; if (O[t][k] > m) m = O[t][k]; } sum.push(s); mx.push(m); }
+function candidates({ frames: F, onsets: O, piano = 0 }) {
+  const T = F.length, K0 = piano ? 0 : 19, K1 = piano ? 87 : 67, out = [], at = (A, t, k) => t < 0 || t >= T || k < 0 || k > 87 ? 0 : A[t][k], avg = (t0, t1, k) => { let s = 0; for (let t = t0; t <= t1; t++) s += at(F, t, k); return s / (t1 - t0 + 1); }, top = (t, k) => Math.max(at(O, t - 2, k), at(O, t - 1, k), at(O, t, k), at(O, t + 1, k), at(O, t + 2, k));
+  const sum = [], mx = []; for (let t = 0; t < T; t++) { let s = 0, m = 0; for (let k = 0; k < 88; k++) { s += O[t][k]; if (O[t][k] > m) m = O[t][k]; } sum.push(s); mx.push(m); }
   const last = new Int32Array(88).fill(-999), lastV = new Float32Array(88);
   for (let t = 0; t < T; t++) for (let k = K0; k <= K1; k++) {
-    const o = O[t][k], rise = avg(t + 1, t + 4, k) - avg(t - 5, t - 2, k), pk = o >= .1 && o >= at(O, t - 1, k) && o > at(O, t + 1, k) && o >= at(O, t - 2, k) && o >= at(O, t + 2, k); if (!pk) continue;
+    const o = O[t][k], rise = avg(t + 1, t + 4, k) - avg(t - 5, t - 2, k), pk = o >= .13 && o >= at(O, t - 1, k) && o > at(O, t + 1, k) && o >= at(O, t - 2, k) && o >= at(O, t + 2, k); if (!pk) continue;
     const f = [o, at(O, t - 1, k), at(O, t + 1, k), at(O, t - 3, k), at(O, t + 3, k), k, avg(t, t + 2, k), avg(t + 3, t + 8, k), avg(t + 9, t + 20, k), avg(t - 3, t - 1, k), avg(t - 10, t - 4, k), rise, sum[t], mx[t], Math.max(mx[t - 2] || 0, mx[t - 1] || 0, mx[t + 1] || 0, mx[t + 2] || 0), t - last[k] > 200 ? 200 : t - last[k], lastV[k]];
     for (const r of REL) f.push(top(t, k + r), avg(t + 1, t + 6, k + r));
-    let n = 0, lo = 99, act = 0; for (let j = 10; j < 80; j++) { if (top(t, j) > .35) { n++; if (j < lo) lo = j; } if (F[t][j] > .35) act++; } f.push(n, k - lo, act); let d = 0; while (d < 90 && at(F, t + 1 + d, k) > .28) d++; f.push(d);
+    let n = 0, lo = 99, act = 0; for (let j = 0; j < 88; j++) { if (top(t, j) > .35) { n++; if (j < lo) lo = j; } if (F[t][j] > .35) act++; } f.push(n, k - lo, act); let d = 0; while (d < 90 && at(F, t + 1 + d, k) > .28) d++; f.push(d, piano);
     out.push({ i: t, k, f }); if (o > .3) { last[k] = t; lastV[k] = o; }
   }
   return out;
 }
-
-function judge(f) { let s = 0; for (const [F, H, L, R, V] of TREES) { let i = 0; do i = f[F[i]] <= H[i] ? L[i] : R[i]; while (i > 0); s += V[-i - 1]; } return 1 / (1 + Math.exp(-s)); }
+function judge(f, forest = TREES) { let s = 0; for (const [F, H, L, R, V] of forest) { let i = 0; do i = f[F[i]] <= H[i] ? L[i] : R[i]; while (i > 0); s += V[-i - 1]; } return 1 / (1 + Math.exp(-s)); }
 /* sure: how confident the checker must be before a note is kept (0 to 1). */
-function pickNotes(raw, { sure = .42 } = {}) {
+function pickNotes(raw, { sure = .45 } = {}) {
   const all = raw.scored ||= candidates(raw).map(c => ({ i: c.i, k: c.k, p: judge(c.f) })).filter(c => c.p > .08), kept = all.filter(c => c.p >= sure), F = raw.frames, next = {};
   for (let j = kept.length - 1; j >= 0; j--) { const c = kept[j], end = Math.min(F.length, next[c.k] ?? 1e9); let e = c.i + 4, low = 0, s = 0, n = 0; for (; e < end && low < 4; e++) { low = F[e][c.k] < .28 ? low + 1 : 0; } e = Math.min(end, e - low); for (let t = c.i; t < Math.min(e, c.i + 12); t++) { s += F[t]?.[c.k] || 0; n++; } c.len = Math.max(3, e - c.i); c.a = n ? s / n : .3; next[c.k] = c.i; }
   return Vendor.noteFramesToTime(kept.map(c => ({ startFrame: c.i, durationFrames: c.len, pitchMidi: c.k + 21, amplitude: c.a }))).map((n, j) => ({ t: n.startTimeSeconds, d: n.durationSeconds, m: n.pitchMidi, a: n.amplitude, p: kept[j].p })).sort((a, b) => a.t - b.t || a.m - b.m);
+}
+
+/* ---------- which instrument is it? ---------- */
+/* What does the sound itself look like? Ten seconds at a time. */
+function soundPrint(pcm, raw, a) {
+  const N = 1024, out = [], F = raw.frames, O = raw.onsets, R = 22050, s0 = a * R | 0, s1 = Math.min(pcm.length, s0 + 10 * R), band = new Float64Array(9), edge = [0, 5, 10, 19, 37, 74, 140, 230, 340, 512], cs = Math.cos, sn = Math.sin; const re = new Float64Array(N), im = new Float64Array(N); let cen = 0, tot = 0, flux = 0, pv = null, nf = 0; const flx = [];
+  for (let p = s0; p + N < s1; p += 1024) { for (let i = 0; i < N; i++) { re[i] = pcm[p + i] * (.5 - .5 * cs(2 * Math.PI * i / N)); im[i] = 0; } for (let i = 1, j = 0; i < N; i++) { let b = N >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { const t = re[i]; re[i] = re[j]; re[j] = t; } } for (let L = 2; L <= N; L <<= 1) { const w = -2 * Math.PI / L; for (let i = 0; i < N; i += L) for (let k = 0; k < L / 2; k++) { const c = cs(w * k), d = sn(w * k), x = i + k, y = x + L / 2, u = re[y] * c - im[y] * d, v = re[y] * d + im[y] * c; re[y] = re[x] - u; im[y] = im[x] - v; re[x] += u; im[x] += v; } }
+    const m = new Float64Array(512); let e = 0; for (let i = 0; i < 512; i++) { m[i] = re[i] ** 2 + im[i] ** 2; e += m[i]; } if (e < 1e-4) continue; nf++; for (let b = 0; b < 9; b++) for (let i = edge[b]; i < edge[b + 1]; i++) band[b] += m[i] / e; for (let i = 0; i < 512; i++) { cen += Math.sqrt(m[i]) * i; tot += Math.sqrt(m[i]); } if (pv) { let q = 0, z = 0; for (let i = 0; i < 512; i++) { q += Math.max(0, Math.sqrt(m[i]) - Math.sqrt(pv[i])); z += Math.sqrt(m[i]); } flx.push(q / (z + 1e-9)); } pv = m; }
+  if (nf < 40) return null; for (const b of band) out.push(Math.log10(b / nf + 1e-6)); out.push(cen / tot); flx.sort((x, y) => x - y); out.push(flx[flx.length >> 1], flx[flx.length * .9 | 0]);
+  const f0 = a * 86 | 0, f1 = Math.min(F.length, (a + 10) * 86 | 0), ps = []; let act = 0, mx = 0, dec = 0, n = 0, h12 = 0, h19 = 0, spread = 0; for (let t = f0; t < f1; t++) { let c = 0, lo = 99, hi = 0; for (let k = 0; k < 88; k++) if (F[t][k] > .4) { c++; if (k < lo) lo = k; if (k > hi) hi = k; } act += c; if (c > mx) mx = c; if (c) spread += hi - lo; for (let k = 0; k < 88; k++) if (O[t][k] > .6 && O[t][k] >= (O[t - 1]?.[k] || 0) && O[t][k] > (O[t + 1]?.[k] || 0)) { ps.push(k); n++; dec += (F[Math.min(F.length - 1, t + 40)][k]) / (F[Math.min(F.length - 1, t + 5)][k] + .05); h12 += F[Math.min(F.length - 1, t + 5)][Math.min(87, k + 12)]; h19 += F[Math.min(F.length - 1, t + 5)][Math.min(87, k + 19)]; } }
+  if (n < 5) return null; ps.sort((x, y) => x - y); const L = f1 - f0; out.push(act / L, mx, spread / L, n / L * 86, dec / n, h12 / n, h19 / n, ps[0], ps[n * .1 | 0], ps[n >> 1], ps[n * .9 | 0], ps[n - 1]); return out;
+}
+/* 0 = guitar, 1 = piano. The average over up to twelve spots in the recording. */
+function spotPiano(pcm, raw) { const T = pcm.length / RATE, p = [], step = Math.max(10, T / 12); for (let a = 0; a + 5 < T; a += step) { const v = soundPrint(pcm, raw, a); if (v) p.push(judge(v, SPOT)); } return p.length ? p.reduce((a, b) => a + b, 0) / p.length : 0; }
+
+/* ---------- make any music fit two hands on six strings ---------- */
+const KEYCOST = [0, 5, 1, 4, 1, 2.5, 5, 0, 4, 1, 4, 3]; /* how awkward each note name is with open strings around: C is 0 */
+/* Moves the song down up to five frets (a capo puts it back in the original key), keeps the tune and the bass, and drops what one hand can't reach. */
+function arrange(notes, { easy = true } = {}) {
+  if (!notes.length) return { notes, capo: 0 }; let capo = 0;
+  if (easy) { const w = new Float64Array(12); for (const n of notes) w[n.m % 12] += Math.min(1, n.d + .1); let best = 1e9; for (let c = 0; c <= 5; c++) { let v = c * .06; const S = w.reduce((a, b) => a + b, 0); for (let k = 0; k < 12; k++) v += w[k] / S * KEYCOST[(k - c + 12) % 12]; if (v < best - 1e-9) { best = v; capo = c; } } }
+  const G = []; for (const n of [...notes].sort((a, b) => a.t - b.t)) { const g = G[G.length - 1]; if (g && n.t - g.t < .07) g.n.push(n); else G.push({ t: n.t, n: [n] }); }
+  /* the tune is the top line: notes well under what is ringing above them are backing */
+  let line = null; for (const g of G) { g.n.sort((a, b) => b.m - a.m); const top = g.n[0]; g.tune = !line || top.m >= line.m - 9 || g.t - line.t > Math.max(.9, line.d) ? top : null; if (g.tune) line = top; }
+  const tm = G.filter(g => g.tune).map(g => g.tune.m - capo).sort((a, b) => a - b), at = q => tm[Math.floor((tm.length - 1) * q)]; let oct = 0; while (at(.9) + oct > 72) oct -= 12; while (at(.1) + oct < 48 && at(.9) + oct < 60) oct += 12;
+  const fold = (m, lo, hi) => { while (m > hi) m -= 12; while (m < lo) m += 12; return m; }, out = []; let quick = -9;
+  for (const g of G) { const keep = [], add = (n, m, w) => { if (m >= 40 && !keep.some(k => k.m === m)) keep.push({ ...n, m, w }); }, crowd = g.t - quick < .13; quick = g.t;
+    let cap = 99; if (g.tune) { const m = fold(g.tune.m - capo + oct, 45, 81); add(g.tune, m, 3); cap = m; } const rest = g.n.filter(n => n !== g.tune); if (!rest.length || crowd && g.tune) { out.push(...keep); continue; }
+    const low = rest[rest.length - 1], bass = low.m - capo <= 60 || !g.tune; if (bass) { let m = fold(low.m - capo, 40, 52); if (!g.tune) m = fold(low.m - capo, 40, 64); if (m < cap) add(low, m, 2); }
+    for (const n of rest.filter(n => n !== low || !bass).sort((a, b) => b.a - a.a).slice(0, 2)) { const m = fold(n.m - capo + (n.m - capo + oct >= 48 ? oct : 0), 45, Math.max(56, Math.min(cap - 1, 71))); if (m < cap) add(n, m, 1); } out.push(...keep); }
+  /* a string can't ring under a new note at the same pitch */
+  return { notes: out.sort((a, b) => a.t - b.t || a.m - b.m), capo };
+}
+/* Fingers the arrangement, then lets go of backing notes that would force a fast jump. */
+function easyTab(notes, W) {
+  let keep = notes; for (let r = 0; r < 3; r++) { const tab = makeTab(keep.map(n => ({ ...n })), { W }), bad = new Set(); let p = null; const sl = []; for (const n of tab) { const g = sl[sl.length - 1]; if (g && n.t - g.t < .07) g.n.push(n); else sl.push({ t: n.t, n: [n] }); }
+    for (const g of sl) { const f = g.n.map(n => n.f).filter(Boolean); if (!f.length) continue; const lo = Math.min(...f), hi = Math.max(...f), q = p && g.t - p.t < .45 ? Math.max(hi - p.lo, p.hi - lo) : 0; if (hi - lo > 3 || q > 5) for (const n of g.n) if ((n.w || 3) < 3) bad.add(n.t + ':' + n.m); p = { t: g.t, lo, hi }; }
+    if (!bad.size || r === 2) return tab; keep = keep.filter(n => !bad.has(n.t + ':' + n.m)); }
 }
 
 /* ---------- 3. choose strings and frets ---------- */
@@ -82,7 +119,7 @@ function shapes(ms, tune, capo, W = TW) {
 }
 function makeTab(notes, { tune = STD, capo = 0, W = TW } = {}) {
   const sl = [], memo = {}; for (const n of notes) { const L = sl[sl.length - 1]; if (L && n.t - L.t < .035 && !L.n.some(q => q.m === n.m)) L.n.push(n); else sl.push({ t: n.t, n: [n] }); }
-  const T = []; for (const s of sl) { s.n.sort((a, b) => b.a - a.a); s.n.length = Math.min(6, s.n.length); let c; while (s.n.length && !(c = memo[s.n.map(x => x.m)] ||= shapes(s.n.map(x => x.m), tune, capo, W)).length) s.n.pop(); if (s.n.length) T.push({ ...s, c: c.map(x => ({ ...x })) }); }
+  const T = []; for (const s of sl) { s.n.sort((a, b) => (b.w || 0) - (a.w || 0) || b.a - a.a); s.n.length = Math.min(6, s.n.length); let c; while (s.n.length && !(c = memo[s.n.map(x => x.m)] ||= shapes(s.n.map(x => x.m), tune, capo, W)).length) s.n.pop(); if (s.n.length) T.push({ ...s, c: c.map(x => ({ ...x })) }); }
   let prev = null; for (const s of T) { const gap = prev ? s.t - prev.t : 9, ease = gap > 1 ? W.rest : 1, twin = prev ? s.n.map(x => prev.n.findIndex(q => q.m === x.m)) : [];
     for (const b of s.c) { if (!prev) { b.v = b.c; b.q = -1; b.at = b.p; continue; } b.v = Infinity; for (let i = 0; i < prev.c.length; i++) { const a = prev.c[i], at = b.p || a.at, mv = a.at && at ? Math.abs(at - a.at) : 0; let v = a.v + b.c + ease * (W.move * mv + (mv > 3 ? W.jump : 0)) + W.str * Math.abs(b.str - a.str); if (W.far && !b.p && a.at > 4 && gap < 1.5) v += W.far * (a.at - 4); if (gap < .6) for (let k = 0; k < twin.length; k++) if (twin[k] >= 0 && a.fr[twin[k]][0] !== b.fr[k][0]) v += W.same; if (v < b.v) { b.v = v; b.q = i; b.at = at; } } } prev = s; }
   if (T.length) { let i = T[T.length - 1].c.reduce((b, x, k, l) => x.v < l[b].v ? k : b, 0); for (let k = T.length - 1; k >= 0; k--) { const b = T[k].c[i]; T[k].n.forEach((n, j) => { n.s = b.fr[j][0]; n.f = b.fr[j][1]; }); i = b.q; } }
