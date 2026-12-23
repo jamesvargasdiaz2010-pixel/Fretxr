@@ -5,8 +5,8 @@ const opts = () => { const s = $('#sens').value / 100; return { on: .9 - s * .5,
 const busy = (t, p, k) => { $('#busy').hidden = false; $('#bt').textContent = t; $('#bp').textContent = p; $('#bar').style.width = k * 100 + '%'; };
 const secs = ms => ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s';
 
-async function run(file) {
-  const me = ++job, live = () => me === job; stop(); isRiff = !file; $('#out').hidden = true; rep = { when: new Date().toISOString(), phone: navigator.userAgent, source: file ? 'recording' : 'built-in riff' }; docId = 'r' + Date.now(); document.querySelectorAll('[data-r]').forEach(b => b.setAttribute('aria-pressed', 'false'));
+async function run(file, here) {
+  const me = ++job, live = () => me === job; stop(); isRiff = !file; $('#out').hidden = true; rep = { when: new Date().toISOString(), phone: navigator.userAgent, source: here ? 'recorded here' : file ? 'recording' : 'built-in riff' }; docId = 'r' + Date.now(); document.querySelectorAll('[data-r]').forEach(b => b.setAttribute('aria-pressed', 'false'));
   let lock; try { lock = await navigator.wakeLock?.request('screen'); } catch (e) {}
   try {
     let t = clock(); if (file) { rep.file = `${(file.name.split('.').pop() || '?').toLowerCase()}, ${file.type || 'no type'}, ${(file.size / 1e6).toFixed(1)} MB`; busy('Opening your file', 'Getting the sound out.', .04); const r = await openFile(file, MAX); if (!live()) return; pcm = r.pcm; rep.opened = r.log.join('; '); rep.length = secs(r.full * 1000) + (r.full > MAX ? `, used the first ${MAX}` : ''); } else { pcm = riffAudio(); rep.length = '11 s'; }
@@ -37,6 +37,27 @@ function play(kind) {
   playing = { kind, n }; const b = $(kind === 'o' ? '#po' : '#pn'); b.setAttribute('aria-pressed', 'true'); b.textContent = 'Stop';
   const f = () => { const t = from + ac.currentTime - t0, sc = $('#sc'); if (t > T) return stop(); $('#cur')?.setAttribute('transform', `translate(${X(Math.max(from, t))} 0)`); const w = sc.clientWidth; if (X(t) - sc.scrollLeft > w * .6) sc.scrollLeft = X(t) - w * .6; raf = requestAnimationFrame(f); }; f();
 }
+/* ---------- record right here ---------- */
+let mic = null; window.busyNow = () => !!(mic || pcm || !$('#busy').hidden);
+const tip = t => $('#tag').textContent = t;
+function shutMic() { const m = mic; mic = null; if (!m) return; cancelAnimationFrame(m.raf); m.st.getTracks().forEach(t => t.stop()); m.ac.close().catch(() => {}); m.lock?.release?.().catch?.(() => {}); $('#live').hidden = true; $('#start').hidden = false; }
+async function record() {
+  if (mic || $('#rec').disabled) return; stop(); job++; $('#busy').hidden = true; if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return tip('Recording doesn’t work in this browser. Try Safari, or pick a file.'); $('#rec').disabled = true;
+  try {
+    try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
+    const A = new (window.AudioContext || window.webkitAudioContext)(); A.resume(); let st; try { st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); } catch (e) { if (e.name !== 'OverconstrainedError') { A.close(); throw e; } st = await navigator.mediaDevices.getUserMedia({ audio: true }); } A.resume();
+    const mr = new MediaRecorder(st, { audioBitsPerSecond: 192000 }), ch = [], an = A.createAnalyser(), buf = new Float32Array(1024), lv = [], m = mic = { st, ac: A, mr, keep: false }; an.fftSize = 1024; A.createMediaStreamSource(st).connect(an);
+    mr.ondataavailable = e => e.data.size && ch.push(e.data); mr.onstop = () => { const keep = m.keep; shutMic(); if (keep && ch.length) { const type = (mr.mimeType || 'audio/mp4').split(';')[0]; run(new File(ch, 'recording.' + (/webm/.test(type) ? 'webm' : 'm4a'), { type }), true); } }; st.getAudioTracks()[0].onended = () => finish(true);
+    mr.start(1000); const t0 = performance.now(); let peak = 0, last = 0; $('#start').hidden = true; $('#live').hidden = false; tip('Recording'); $('#hint').textContent = 'Play whenever you’re ready';
+    try { m.lock = await navigator.wakeLock?.request('screen'); } catch (e) {}
+    const f = () => { if (mic !== m) return; m.raf = requestAnimationFrame(f); const s = (performance.now() - t0) / 1000; an.getFloatTimeDomainData(buf); let pk = 0; for (const v of buf) pk = Math.max(pk, Math.abs(v)); peak = Math.max(peak, pk); if (s - last > .05) { last = s; lv.push(pk); }
+      $('#clk').textContent = `0:${String(Math.min(MAX, Math.floor(s))).padStart(2, '0')}`; $('#hint').textContent = s > MAX - 10 ? `${Math.max(0, Math.ceil(MAX - s))} seconds left` : pk > .98 ? 'Too loud. Move the phone back a bit' : s > 4 && peak < .02 ? 'Very quiet. Move the phone closer' : s < 4 ? 'Play whenever you’re ready' : 'Sounds good';
+      const c = $('#lv'), r = Math.min(3, devicePixelRatio || 1), W = c.clientWidth, H = c.clientHeight, g = c.getContext('2d'); c.width = W * r; c.height = H * r; g.scale(r, r); g.fillStyle = '#24130a'; const a = lv.slice(-Math.floor(W / 6)); a.forEach((v, i) => { const h = Math.max(3, Math.min(1, Math.sqrt(v)) * H); g.fillRect(W - (a.length - i) * 6, (H - h) / 2, 3.5, h); }); if (s >= MAX) finish(true); }; f();
+  } catch (e) { shutMic(); tip(e.name === 'NotAllowedError' ? 'The mic is blocked. Allow it for this site in your browser settings, then try again.' : e.name === 'NotFoundError' ? 'No microphone was found.' : 'Recording didn’t start. Try again, or pick a file.'); } finally { $('#rec').disabled = false; }
+}
+function finish(keep) { const m = mic; if (!m || m.mr.state === 'inactive') return; m.keep = keep; tip(keep ? 'Got it' : 'Thrown away. Try again whenever you like.'); m.mr.stop(); }
+$('#rec').onclick = record; $('#end').onclick = () => finish(true); $('#toss').onclick = () => finish(false); document.addEventListener('visibilitychange', () => { if (document.hidden) finish(true); });
+
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) run(f); }; $('#riff').onclick = () => run(null); $('#pn').onclick = () => play('n'); $('#po').onclick = () => play('o');
 for (const [b, v] of [['#vt', 'tab'], ['#vp', 'piano']]) $(b).onclick = () => { stop(); view = v; $('#vt').setAttribute('aria-pressed', v === 'tab'); $('#vp').setAttribute('aria-pressed', v === 'piano'); draw(); };
 $('#sens').oninput = () => { stop(); draw(); report(); };
