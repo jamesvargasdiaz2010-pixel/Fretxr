@@ -67,7 +67,7 @@ const STD = [40, 45, 50, 55, 59, 64];
 /* Costs, tuned against how six real guitarists fingered the same notes. */
 const TW = {"move":0.75,"jump":2.84,"low":0.01,"high":0.16,"open":0.13,"openHi":0.28,"str":0.63,"span":1.28,"skip":1.64,"rest":0.23,"same":1.01,"comf":3};
 /* Close together: moving the hand or stretching past four frets costs far more than anything else. */
-const TIGHT = { ...TW, move: 3, jump: 8, rest: .8, span: 4, str: .15, skip: .6, open: 0, openHi: .1, high: .1, same: .6 };
+const TIGHT = { ...TW, move: 3, jump: 8, rest: .8, span: 4, str: .15, skip: .6, open: 0, openHi: 3, high: .1, same: .6, low: .06, far: 3 };
 /* Drops shaky notes that would drag the hand far away and straight back: those are nearly always overtones. */
 function dropStrays(notes) { return notes.filter((n, i) => { if (!(n.p < .62)) return true; const near = notes.filter((q, j) => j !== i && Math.abs(q.t - n.t) < .8 && !(q.p < .62)); return near.length < 3 || n.m <= Math.max(...near.map(q => q.m)) + 7; }); }
 /* Every way to finger these notes at once, each with every place the hand could be. */
@@ -84,7 +84,7 @@ function makeTab(notes, { tune = STD, capo = 0, W = TW } = {}) {
   const sl = [], memo = {}; for (const n of notes) { const L = sl[sl.length - 1]; if (L && n.t - L.t < .035 && !L.n.some(q => q.m === n.m)) L.n.push(n); else sl.push({ t: n.t, n: [n] }); }
   const T = []; for (const s of sl) { s.n.sort((a, b) => b.a - a.a); s.n.length = Math.min(6, s.n.length); let c; while (s.n.length && !(c = memo[s.n.map(x => x.m)] ||= shapes(s.n.map(x => x.m), tune, capo, W)).length) s.n.pop(); if (s.n.length) T.push({ ...s, c: c.map(x => ({ ...x })) }); }
   let prev = null; for (const s of T) { const gap = prev ? s.t - prev.t : 9, ease = gap > 1 ? W.rest : 1, twin = prev ? s.n.map(x => prev.n.findIndex(q => q.m === x.m)) : [];
-    for (const b of s.c) { if (!prev) { b.v = b.c; b.q = -1; b.at = b.p; continue; } b.v = Infinity; for (let i = 0; i < prev.c.length; i++) { const a = prev.c[i], at = b.p || a.at, mv = a.at && at ? Math.abs(at - a.at) : 0; let v = a.v + b.c + ease * (W.move * mv + (mv > 3 ? W.jump : 0)) + W.str * Math.abs(b.str - a.str); if (gap < .6) for (let k = 0; k < twin.length; k++) if (twin[k] >= 0 && a.fr[twin[k]][0] !== b.fr[k][0]) v += W.same; if (v < b.v) { b.v = v; b.q = i; b.at = at; } } } prev = s; }
+    for (const b of s.c) { if (!prev) { b.v = b.c; b.q = -1; b.at = b.p; continue; } b.v = Infinity; for (let i = 0; i < prev.c.length; i++) { const a = prev.c[i], at = b.p || a.at, mv = a.at && at ? Math.abs(at - a.at) : 0; let v = a.v + b.c + ease * (W.move * mv + (mv > 3 ? W.jump : 0)) + W.str * Math.abs(b.str - a.str); if (W.far && !b.p && a.at > 4 && gap < 1.5) v += W.far * (a.at - 4); if (gap < .6) for (let k = 0; k < twin.length; k++) if (twin[k] >= 0 && a.fr[twin[k]][0] !== b.fr[k][0]) v += W.same; if (v < b.v) { b.v = v; b.q = i; b.at = at; } } } prev = s; }
   if (T.length) { let i = T[T.length - 1].c.reduce((b, x, k, l) => x.v < l[b].v ? k : b, 0); for (let k = T.length - 1; k >= 0; k--) { const b = T[k].c[i]; T[k].n.forEach((n, j) => { n.s = b.fr[j][0]; n.f = b.fr[j][1]; }); i = b.q; } }
   return notes.filter(n => n.s != null);
 }
