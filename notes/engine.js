@@ -56,7 +56,9 @@ function candidates({ frames: F, onsets: O, piano = 0 }) {
 function judge(f, forest = TREES) { let s = 0; for (const [F, H, L, R, V] of forest) { let i = 0; do i = f[F[i]] <= H[i] ? L[i] : R[i]; while (i > 0); s += V[-i - 1]; } return 1 / (1 + Math.exp(-s)); }
 /* sure: how confident the checker must be before a note is kept (0 to 1). */
 function pickNotes(raw, { sure = .45 } = {}) {
-  const all = raw.scored ||= candidates(raw).map(c => ({ i: c.i, k: c.k, p: judge(c.f) })).filter(c => c.p > .08), kept = all.filter(c => c.p >= sure), F = raw.frames, next = {};
+  const all = raw.scored ||= candidates(raw).map(c => ({ i: c.i, k: c.k, p: judge(c.f) })).filter(c => c.p > .08), F = raw.frames, next = {}, last = {}; if (raw.piano) sure = Math.min(.95, sure + .15);
+  /* a piano note heard twice in a row quickly is usually one note, unless we're confident about the second */
+  const kept = all.filter(c => { if (c.p < sure) return false; const gap = c.i - (last[c.k] ?? -999); if (raw.piano && gap < 30 && c.p < (gap < 10 ? .85 : .75)) return false; last[c.k] = c.i; return true; });
   for (let j = kept.length - 1; j >= 0; j--) { const c = kept[j], end = Math.min(F.length, next[c.k] ?? 1e9); let e = c.i + 4, low = 0, s = 0, n = 0; for (; e < end && low < 4; e++) { low = F[e][c.k] < .28 ? low + 1 : 0; } e = Math.min(end, e - low); for (let t = c.i; t < Math.min(e, c.i + 12); t++) { s += F[t]?.[c.k] || 0; n++; } c.len = Math.max(3, e - c.i); c.a = n ? s / n : .3; next[c.k] = c.i; }
   return Vendor.noteFramesToTime(kept.map(c => ({ startFrame: c.i, durationFrames: c.len, pitchMidi: c.k + 21, amplitude: c.a }))).map((n, j) => ({ t: n.startTimeSeconds, d: n.durationSeconds, m: n.pitchMidi, a: n.amplitude, p: kept[j].p })).sort((a, b) => a.t - b.t || a.m - b.m);
 }
@@ -84,13 +86,17 @@ function arrange(notes, { easy = true } = {}) {
   /* the tune is the top line: notes well under what is ringing above them are backing */
   let line = null; for (const g of G) { g.n.sort((a, b) => b.m - a.m); const top = g.n[0]; g.tune = !line || top.m >= line.m - 9 || g.t - line.t > Math.max(.9, line.d) ? top : null; if (g.tune) line = top; }
   const tm = G.filter(g => g.tune).map(g => g.tune.m - capo).sort((a, b) => a - b), at = q => tm[Math.floor((tm.length - 1) * q)]; let oct = 0; while (at(.9) + oct > 72) oct -= 12; while (at(.1) + oct < 48 && at(.9) + oct < 60) oct += 12;
-  const fold = (m, lo, hi) => { while (m > hi) m -= 12; while (m < lo) m += 12; return m; }, out = []; let quick = -9;
-  for (const g of G) { const keep = [], add = (n, m, w) => { if (m >= 40 && !keep.some(k => k.m === m)) keep.push({ ...n, m, w }); }, crowd = g.t - quick < .13; quick = g.t;
+  const fold = (m, lo, hi) => { while (m > hi) m -= 12; while (m < lo) m += 12; return m; }, out = [], src = new Map(); let quick = -9;
+  for (const g of G) { const keep = [], add = (n, m, w) => { if (m >= 40 && !keep.some(k => k.m === m)) { const q = { ...n, m, w }; src.set(q, n.m); keep.push(q); } }, crowd = g.t - quick < .13; quick = g.t;
     let cap = 99; if (g.tune) { const m = fold(g.tune.m - capo + oct, 45, 81); add(g.tune, m, 3); cap = m; } const rest = g.n.filter(n => n !== g.tune); if (!rest.length || crowd && g.tune) { out.push(...keep); continue; }
     const low = rest[rest.length - 1], bass = low.m - capo <= 60 || !g.tune; if (bass) { let m = fold(low.m - capo, 40, 52); if (!g.tune) m = fold(low.m - capo, 40, 64); if (m < cap) add(low, m, 2); }
     for (const n of rest.filter(n => n !== low || !bass).sort((a, b) => b.a - a.a).slice(0, 2)) { const m = fold(n.m - capo + (n.m - capo + oct >= 48 ? oct : 0), 45, Math.max(56, Math.min(cap - 1, 71))); if (m < cap) add(n, m, 1); } out.push(...keep); }
   /* a string can't ring under a new note at the same pitch */
-  return { notes: out.sort((a, b) => a.t - b.t || a.m - b.m), capo };
+  out.sort((a, b) => a.t - b.t || a.m - b.m); const by = {}, drop = new Set();
+  /* two different piano notes can land on the same guitar note: keep the tune, drop the echo */
+  for (const n of out) (by[n.m] ||= []).push(n);
+  for (const k in by) { let p = null; for (const n of by[k]) { if (p && n.t - p.t < .7 && src.get(p) !== src.get(n)) { if (n.w < 3) { drop.add(n); continue; } if (p.w < 3) drop.add(p); } p = n; } }
+  return { notes: out.filter(n => !drop.has(n)), capo };
 }
 /* Fingers the arrangement, then lets go of backing notes that would force a fast jump. */
 function easyTab(notes, W) {
