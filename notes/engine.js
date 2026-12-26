@@ -57,8 +57,8 @@ function judge(f, forest = TREES) { let s = 0; for (const [F, H, L, R, V] of for
 /* sure: how confident the checker must be before a note is kept (0 to 1). */
 function pickNotes(raw, { sure = .45 } = {}) {
   const all = raw.scored ||= candidates(raw).map(c => ({ i: c.i, k: c.k, p: judge(c.f) })).filter(c => c.p > .08), F = raw.frames, next = {}, last = {}; if (raw.piano) sure = Math.min(.95, sure + .15);
-  /* a piano note heard twice in a row quickly is usually one note, unless we're confident about the second */
-  const kept = all.filter(c => { if (c.p < sure) return false; const gap = c.i - (last[c.k] ?? -999); if (raw.piano && gap < 30 && c.p < (gap < 10 ? .85 : .75)) return false; last[c.k] = c.i; return true; });
+  /* Piano rules, checked against real sheet music: the top line gets the benefit of the doubt, a faint copy an octave up doesn't, and a quick repeat has to be clear. */
+  const kept = !raw.piano ? all.filter(c => c.p >= sure) : (() => { const L = [...all].sort((a, b) => a.i - b.i || a.k - b.k), out = new Set(); for (let x = 0; x < L.length; x++) { const c = L[x]; let top = true, low = 0, s = sure; const see = q => { if (q.p >= sure && q.k > c.k) top = false; if (c.k - q.k === 12 && Math.abs(q.i - c.i) <= 5) low = Math.max(low, q.p); }; for (let y = x - 1; y >= 0 && c.i - L[y].i <= 10; y--) see(L[y]); for (let y = x + 1; y < L.length && L[y].i - c.i <= 10; y++) see(L[y]); if (top) s = sure - .2; if (low > .6 && c.p < low - .05) s = Math.max(s, Math.min(.95, sure + .15)); if (c.p < s) continue; const gap = c.i - (last[c.k] ?? -999); if (gap < 30 && c.p < (gap < 10 ? .85 : .75)) continue; last[c.k] = c.i; out.add(c); } return all.filter(c => out.has(c)); })();
   for (let j = kept.length - 1; j >= 0; j--) { const c = kept[j], end = Math.min(F.length, next[c.k] ?? 1e9); let e = c.i + 4, low = 0, s = 0, n = 0; for (; e < end && low < 4; e++) { low = F[e][c.k] < .28 ? low + 1 : 0; } e = Math.min(end, e - low); for (let t = c.i; t < Math.min(e, c.i + 12); t++) { s += F[t]?.[c.k] || 0; n++; } c.len = Math.max(3, e - c.i); c.a = n ? s / n : .3; next[c.k] = c.i; }
   return Vendor.noteFramesToTime(kept.map(c => ({ startFrame: c.i, durationFrames: c.len, pitchMidi: c.k + 21, amplitude: c.a }))).map((n, j) => ({ t: n.startTimeSeconds, d: n.durationSeconds, m: n.pitchMidi, a: n.amplitude, p: kept[j].p })).sort((a, b) => a.t - b.t || a.m - b.m);
 }
@@ -103,6 +103,13 @@ function easyTab(notes, W) {
   let keep = notes; for (let r = 0; r < 3; r++) { const tab = makeTab(keep.map(n => ({ ...n })), { W }), bad = new Set(); let p = null; const sl = []; for (const n of tab) { const g = sl[sl.length - 1]; if (g && n.t - g.t < .07) g.n.push(n); else sl.push({ t: n.t, n: [n] }); }
     for (const g of sl) { const f = g.n.map(n => n.f).filter(Boolean); if (!f.length) continue; const lo = Math.min(...f), hi = Math.max(...f), q = p && g.t - p.t < .45 ? Math.max(hi - p.lo, p.hi - lo) : 0; if (hi - lo > 3 || q > 5) for (const n of g.n) if ((n.w || 3) < 3) bad.add(n.t + ':' + n.m); p = { t: g.t, lo, hi }; }
     if (!bad.size || r === 2) return tab; keep = keep.filter(n => !bad.has(n.t + ':' + n.m)); }
+}
+
+/* Sheet music only: a moment that lost all its notes gets its top one back, in an octave that isn't already ringing. */
+function fillGaps(a, notes) {
+  const have = new Set(a.notes.map(n => n.id)), top = new Map(); for (const n of notes) if (!have.has(n.id) && !(top.get(n.id)?.m > n.m)) top.set(n.id, n);
+  for (const src of top.values()) { let best = null; const near = a.notes.filter(n => Math.abs(n.t - src.t) < 1), low = near.filter(n => n.w < 3), mid = low.length ? low.reduce((u, n) => u + n.m, 0) / low.length : 57; for (let m = src.m - a.capo - 48; m <= src.m - a.capo + 12; m += 12) { if (m < 40 || m > 76) continue; const c = (near.some(n => n.m === m && n.id !== src.id && Math.abs(n.t - src.t) < .5) ? 9 : 0) + Math.abs(m - mid) / 12; if (!best || c < best.c) best = { m, c }; } if (best) a.notes.push({ ...src, m: best.m, w: 1 }); }
+  a.notes.sort((x, y) => x.t - y.t || x.m - y.m); return a;
 }
 
 /* ---------- 3. choose strings and frets ---------- */
