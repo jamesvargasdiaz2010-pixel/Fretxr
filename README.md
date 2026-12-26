@@ -4,7 +4,7 @@
 
 ![FretXR preview](docs/preview.png)
 
-**[Open FretXR](https://jamesvargasdiaz2010-pixel.github.io/Fretxr/)** · **[Download the code (.zip)](https://github.com/jamesvargasdiaz2010-pixel/Fretxr/archive/refs/heads/main.zip)**
+**[Open FretXR](https://jamesvargasdiaz2010-pixel.github.io/Fretxr/)** · **[Download the APK](https://jamesvargasdiaz2010-pixel.github.io/Fretxr/FretXR.apk)** · **[Download the code (.zip)](https://github.com/jamesvargasdiaz2010-pixel/Fretxr/archive/refs/heads/main.zip)**
 
 ## Get it on your Quest
 
@@ -17,6 +17,14 @@
 After the first visit it is saved on the headset and works offline.
 
 On a phone or computer, the same link plays a 3D preview. No headset needed.
+
+### Or install the APK
+
+1. Turn on **Developer Mode** for the headset in the Meta Horizon phone app. Meta only allows this for verified developer accounts whose owner is 18 or older.
+2. Download **[FretXR.apk](https://jamesvargasdiaz2010-pixel.github.io/Fretxr/FretXR.apk)** on a computer and install it over USB with Meta's developer hub, SideQuest, or `adb install FretXR.apk`.
+3. Open FretXR from the headset's app library, then press **Enter mixed reality**.
+
+The APK opens this same site in its own window, so it gets updates by itself. It needs internet the first time. You may see an address bar at the top. The APK hasn't been tested on a headset yet.
 
 ## What it does
 
@@ -45,6 +53,7 @@ On a phone or computer, the same link plays a 3D preview. No headset needed.
 | `app.js` | Songs, lining up the guitar, listening, scoring, menus |
 | `gfx.js` | Everything you see during a song |
 | `sw.js` | Saves the app for offline use |
+| `FretXR.apk` | The Quest app, made with Meta's Bubblewrap tool |
 | `notes/` | Note finder |
 
 To run it yourself, serve the folder with any web server (such as `python3 -m http.server`). Opening `index.html` by double-clicking won't work.
